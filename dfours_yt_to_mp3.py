@@ -1,17 +1,21 @@
 # this app is my version of a youtube to mp3 converter
 # since all web versions either dont work or require multiple clicks past adverts
 
-#DONETODO - check for already downloaded file
-#TODO - check for ffmpeg
-#DONETODO - check for in and out folders
-#TODO - include ffmpeg and required codecs(if possible regarding permissions)
-#DONETODO - allow setting of download folder with fileselect from qt6
-#DONETODO - store preferred dl folder in prefs file
-#DONETODO - read prefs file and set dl folder
-#TODO - Check for ffmpeg error out (e.g. no out folder so permission denied)
-#TODO - add option for output type from(mp3,m4a)
+# DONETODO - check for already downloaded file
+# TODO - check for ffmpeg or find a way to include it
+# DONETODO - check for in and out folders
+# TODO - include ffmpeg and required codecs(if possible regarding permissions)
+# DONETODO - allow setting of download folder with fileselect from qt6
+# DONETODO - store preferred dl folder in prefs file
+# DONETODO - read prefs file and set dl folder
+# TODO - Check for ffmpeg error out (e.g. no out folder so permission denied)
+# TODO - add option for output type from(mp3,m4a)
+# TODO - ignore bins and import/build on first open
+
+# BUG: file downloaded but wasnt ready for ffmpeg conversion (add some check)
 
 # test url = https://www.youtube.com/watch?v=FrdJpBC2Vz0&list=RDHR1kDZ9h3gE&index=3
+# tes url with invaliud char  https://www.youtube.com/watch?v=fRXeO5JpFxM&list=RDMEtdyn2QEzA&index=8
 
 from PyQt6.QtGui import QAction, QFont, QCursor
 from PyQt6.QtCore import QObject, QSize, Qt, QThread, pyqtSignal, pyqtSlot
@@ -27,11 +31,14 @@ import json
 import os
 import validators
 import subprocess
+import re
 
 THIS_DIR = os.path.dirname(os.path.realpath(__file__))
-INFOLDER = os.path.join(THIS_DIR,"inaudio")
-OUTFOLDER = os.path.join(THIS_DIR,"outaudio")
+INFOLDER = os.path.join(THIS_DIR, "inaudio")
+OUTFOLDER = os.path.join(THIS_DIR, "outaudio")
 PREFS_FILE = "yttmp3.prefs"
+FFMPEG_EXE = os.path.join(THIS_DIR, "bins\\ffmpeg\\bin\\ffmpeg.exe")
+
 
 class DfourDownload:
     """ Manages the download of files from youtube """
@@ -53,27 +60,33 @@ class DfourDownload:
             print("Invalid URL")
             return False
 
+    def parseFilename(self, inString: str) -> str:
+        print(f"fixing filenames")
+        outstring = re.sub('[^a-zA-Z0-9 \n\.]', '', inString)
+        return outstring
+
     def downloadFile(self):
         if self.isReady:
             # create youtube object for URL
             yt = YouTube(self.url, on_progress_callback=on_progress)
-            self.filename = yt.title
+            self.filename = self.parseFilename(yt.title)
 
             # check if already exists
-            inpath = os.path.join(self.dlFolder,self.filename+".m4a")
+            inpath = os.path.join(self.dlFolder, self.filename+".m4a")
             if os.path.isfile(inpath):
                 print("already exists")
                 self.inputFile = inpath
                 return True
 
-            #doesnt exist so get stream
+            # doesnt exist so get stream
             audioStream = yt.streams.get_audio_only()
             if audioStream:
-                audioStream.download(output_path=f"{self.dlFolder}")
-                self.inputFile = self.dlFolder+"\\"+audioStream.default_filename
+                audioStream.download(
+                    output_path=f"{self.dlFolder}", filename=self.filename, skip_existing=True)
+                self.inputFile = self.dlFolder+"\\"+self.filename+"filenotfound"
                 return True
             else:
-                print("unable to get audio stream")     
+                print("unable to get audio stream")
         else:
             print("unable to download file. possible invalid URL.")
             return False
@@ -82,6 +95,8 @@ class DfourDownload:
 class ConvertWorker(QThread):
     log_signal = pyqtSignal(str, str)  # Emits (Log Type, Message String)
     finished_signal = pyqtSignal()     # Tells UI when processing ends
+    # signals a failure of some kind with error code
+    error_signal = pyqtSignal(str)
 
     def __init__(self, startDIR: str, infile: str, outfile: str) -> None:
         super(QThread, self).__init__()
@@ -91,10 +106,10 @@ class ConvertWorker(QThread):
 
     def run(self):
         # add -y flag to stop ffmpeg hangining waiting for answers
-        command = f"ffmpeg -y -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.outfile}.mp3\""
-        #print(command)
+        command = f"{FFMPEG_EXE} -hide_banner -loglevel level+warning -y -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.outfile}.mp3\""
+        print(command)
         proc = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,universal_newlines=True)
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         limit = 100  # set limit so it doesnt get stuck
         while True or limit > 0:
             assert proc.stdout is not None
@@ -110,8 +125,13 @@ class ConvertWorker(QThread):
             poll = proc.poll()
             if poll == 0:
                 break
-            time.sleep(0.01) # do I even need this now?!?!?
-        self.log_signal.emit("SUCCESS", f"File downloaded ({self.outfile}.mp3)")
+            elif poll == 1:
+                self.log_signal.emit("ERROR", "Unable to convert File")
+                self.finished_signal.emit()
+                break
+            time.sleep(0.01)  # do I even need this now?!?!?
+        self.log_signal.emit(
+            "SUCCESS", f"File downloaded ({self.outfile}.mp3)")
         self.finished_signal.emit()
 
 
@@ -121,15 +141,18 @@ class DownloadWidget(QWidget):
         super().__init__()
         self.init_ui()
         self.createInOutFolder()
-        self.downloader = DfourDownload(THIS_DIR, os.path.join(THIS_DIR,INFOLDER))
+        self.downloader = DfourDownload(
+            THIS_DIR, os.path.join(THIS_DIR, INFOLDER))
+        # prefs
         self.desiredOutFolder = OUTFOLDER
+        self.del_m4a_after_use = False
 
     def createInOutFolder(self):
         if os.path.isdir(INFOLDER) == False:
             os.makedirs(INFOLDER)
         if os.path.isdir(OUTFOLDER) == False:
             os.makedirs(OUTFOLDER)
-            
+
     def inputURLChanged(self):
         if self.downloader.setURL(self.url_input.text()):
             print("Valid URL")
@@ -139,7 +162,7 @@ class DownloadWidget(QWidget):
     def init_ui(self):
         # Base Application Canvas Setup
         self.setWindowTitle("DFours Youtube to Mp3 Conversion tool")
-        self.setFixedSize(540, 520)
+        self.setFixedSize(600, 700)
         self.setObjectName("MainWindow")
 
         # Comprehensive CSS Stylesheet matching the modern web mockup spec
@@ -272,8 +295,7 @@ class DownloadWidget(QWidget):
         self.console.setFontFamily("Courier New")
 
         # Print initial system environment update message array line
-        self.append_formatted_log(
-            "INFO", "System idle. Awaiting Link")
+        self.append_formatted_log("INFO", "System idle. Awaiting Link")
         card_layout.addWidget(self.console)
 
         # Nest card onto desktop viewport container screen array target bounds
@@ -307,7 +329,10 @@ class DownloadWidget(QWidget):
         sb = self.console.verticalScrollBar()
         sb.setValue(sb.maximum())
 
-    # --- Controller Signals Execution Pipeline ---
+    def error_to_log(self, errorString):
+        self.append_formatted_log("ERROR", errorString)
+
+        # --- Controller Signals Execution Pipeline ---
     def start_download_pipeline(self):
         # Button text update processing action block state
         self.download_btn.setEnabled(False)
@@ -325,6 +350,7 @@ class DownloadWidget(QWidget):
         # Instantiate worker configuration threads
         self.worker = ConvertWorker(THIS_DIR, infile, outfile)
         self.worker.log_signal.connect(self.append_formatted_log)
+        self.worker.error_signal.connect(self.error_to_log)
         self.worker.finished_signal.connect(self.reset_ui_state)
         self.worker.start()
 
@@ -332,6 +358,8 @@ class DownloadWidget(QWidget):
         # Unlock click states targets once complete
         self.download_btn.setEnabled(True)
         self.download_btn.setText("📥  Download Now")
+        self.url_input.setText("")
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -340,19 +368,19 @@ class MainWindow(QMainWindow):
         self.dlw = DownloadWidget()
         self.setCentralWidget(self.dlw)
 
-        #toolbar = QToolBar("toolbar")
-        #toolbar.setIconSize(QSize(16,16))
-        #self.addToolBar(toolbar)
+        # toolbar = QToolBar("toolbar")
+        # toolbar.setIconSize(QSize(16,16))
+        # self.addToolBar(toolbar)
 
-        button_setdlf = QAction("&Dl Folder",self)
+        button_setdlf = QAction("&Dl Folder", self)
         button_setdlf.setStatusTip("Set Download Folder")
         button_setdlf.triggered.connect(self.open_dialog)
-        #toolbar.addAction(button_setdlf)
+        # toolbar.addAction(button_setdlf)
 
-        button_quit = QAction("&Quit",self)
+        button_quit = QAction("&Quit", self)
         button_quit.setStatusTip("Quit Application")
         button_quit.triggered.connect(self.quit)
-        #toolbar.addAction(button_quit)
+        # toolbar.addAction(button_quit)
 
         menu = self.menuBar()
         file_menu = menu.addMenu("&File")
@@ -361,32 +389,38 @@ class MainWindow(QMainWindow):
 
         self.setStatusBar(QStatusBar(self))
 
+        self.readPrefsFile()
+
     def quit(self):
         app.exit()
 
-    def updatePrefsFile(self,key:str, val:str):
+    def updatePrefsFile(self, key: str, val: str):
         data = {}
-        fp = os.path.join(THIS_DIR,PREFS_FILE)
+        fp = os.path.join(THIS_DIR, PREFS_FILE)
         if os.path.exists(fp) and os.path.getsize(fp) > 0:
-            with open(fp,"r",encoding="utf-8") as file:
+            with open(fp, "r", encoding="utf-8") as file:
                 data = json.load(file)
 
         data[key] = val
 
-        with open(fp,"w",encoding="utf-8") as file:
-            json.dump(data,file,indent=4)
-        
+        with open(fp, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=4)
+
     def readPrefsFile(self):
-        fp = os.path.join(THIS_DIR,PREFS_FILE)
+        fp = os.path.join(THIS_DIR, PREFS_FILE)
         if os.path.exists(fp) and os.path.getsize(fp) > 0:
-            with open(fp,"r",encoding="utf-8") as file:
+            with open(fp, "r", encoding="utf-8") as file:
                 data = json.load(file)
             # set preferred download folder
             if "dlfolder" in data:
                 self.dlw.desiredOutFolder = data['dlfolder']
-
+                self.dlw.append_formatted_log(
+                    "INFO", "Preference loaded (output folder)")
+                self.dlw.append_formatted_log(
+                    "INFO", "-> "+self.dlw.desiredOutFolder)
 
     # for selecting output folder
+
     @pyqtSlot()
     def open_dialog(self):
         fname = QFileDialog.getExistingDirectory(
@@ -395,7 +429,10 @@ class MainWindow(QMainWindow):
             "",
         )
         self.dlw.desiredOutFolder = fname
-        self.updatePrefsFile("dlfolder",fname)
+        self.dlw.append_formatted_log("INFO", "New Download folder set")
+        self.updatePrefsFile("dlfolder", fname)
+        self.dlw.append_formatted_log("INFO", "Preferences Saved.")
+
 
 # Application Initialization Pipeline Entry Point
 if __name__ == "__main__":
