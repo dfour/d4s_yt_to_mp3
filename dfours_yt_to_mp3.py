@@ -6,7 +6,10 @@
 #DONETODO - check for in and out folders
 #TODO - include ffmpeg and required codecs(if possible regarding permissions)
 #DONETODO - allow setting of download folder with fileselect from qt6
+#DONETODO - store preferred dl folder in prefs file
+#DONETODO - read prefs file and set dl folder
 #TODO - Check for ffmpeg error out (e.g. no out folder so permission denied)
+#TODO - add option for output type from(mp3,m4a)
 
 # test url = https://www.youtube.com/watch?v=FrdJpBC2Vz0&list=RDHR1kDZ9h3gE&index=3
 
@@ -20,6 +23,7 @@ import time
 import sys
 from pytubefix import YouTube
 from pytubefix.cli import on_progress
+import json
 import os
 import validators
 import subprocess
@@ -27,6 +31,7 @@ import subprocess
 THIS_DIR = os.path.dirname(os.path.realpath(__file__))
 INFOLDER = os.path.join(THIS_DIR,"inaudio")
 OUTFOLDER = os.path.join(THIS_DIR,"outaudio")
+PREFS_FILE = "yttmp3.prefs"
 
 class DfourDownload:
     """ Manages the download of files from youtube """
@@ -85,9 +90,9 @@ class ConvertWorker(QThread):
         self.outfile = outfile
 
     def run(self):
+        # add -y flag to stop ffmpeg hangining waiting for answers
         command = f"ffmpeg -y -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.outfile}.mp3\""
-        print(command)
-
+        #print(command)
         proc = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,universal_newlines=True)
         limit = 100  # set limit so it doesnt get stuck
@@ -103,12 +108,10 @@ class ConvertWorker(QThread):
                     limit -= 1
             limit -= 1
             poll = proc.poll()
-            if poll == 0 or poll == "0":
-                print(type(poll))
+            if poll == 0:
                 break
             time.sleep(0.01) # do I even need this now?!?!?
-        self.log_signal.emit(
-            "SUCCESS", f"File downloaded ({self.outfile}.mp3)")
+        self.log_signal.emit("SUCCESS", f"File downloaded ({self.outfile}.mp3)")
         self.finished_signal.emit()
 
 
@@ -361,6 +364,28 @@ class MainWindow(QMainWindow):
     def quit(self):
         app.exit()
 
+    def updatePrefsFile(self,key:str, val:str):
+        data = {}
+        fp = os.path.join(THIS_DIR,PREFS_FILE)
+        if os.path.exists(fp) and os.path.getsize(fp) > 0:
+            with open(fp,"r",encoding="utf-8") as file:
+                data = json.load(file)
+
+        data[key] = val
+
+        with open(fp,"w",encoding="utf-8") as file:
+            json.dump(data,file,indent=4)
+        
+    def readPrefsFile(self):
+        fp = os.path.join(THIS_DIR,PREFS_FILE)
+        if os.path.exists(fp) and os.path.getsize(fp) > 0:
+            with open(fp,"r",encoding="utf-8") as file:
+                data = json.load(file)
+            # set preferred download folder
+            if "dlfolder" in data:
+                self.dlw.desiredOutFolder = data['dlfolder']
+
+
     # for selecting output folder
     @pyqtSlot()
     def open_dialog(self):
@@ -370,6 +395,7 @@ class MainWindow(QMainWindow):
             "",
         )
         self.dlw.desiredOutFolder = fname
+        self.updatePrefsFile("dlfolder",fname)
 
 # Application Initialization Pipeline Entry Point
 if __name__ == "__main__":
