@@ -1,12 +1,19 @@
 # this app is my version of a youtube to mp3 converter
 # since all web versions either dont work or require multiple clicks past adverts
 
+#DONETODO - check for already downloaded file
+#TODO - check for ffmpeg
+#DONETODO - check for in and out folders
+#TODO - include ffmpeg and required codecs(if possible regarding permissions)
+#DONETODO - allow setting of download folder with fileselect from qt6
+#TODO - Check for ffmpeg error out (e.g. no out folder so permission denied)
+
 # test url = https://www.youtube.com/watch?v=FrdJpBC2Vz0&list=RDHR1kDZ9h3gE&index=3
 
-from PyQt6.QtGui import QFont, QCursor
-from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QAction, QFont, QCursor
+from PyQt6.QtCore import QObject, QSize, Qt, QThread, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QFileDialog, QMainWindow, QStatusBar, QToolBar, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QLabel, QTextEdit, QFrame
 )
 import time
@@ -14,19 +21,15 @@ import sys
 from pytubefix import YouTube
 from pytubefix.cli import on_progress
 import os
-from pathlib import Path
 import validators
 import subprocess
 
 THIS_DIR = os.path.dirname(os.path.realpath(__file__))
-
-URL = "https://www.youtube.com/watch?v=FrdJpBC2Vz0&list=RDHR1kDZ9h3gE&index=3"
-url = URL
-
-print(THIS_DIR)
-
+INFOLDER = os.path.join(THIS_DIR,"inaudio")
+OUTFOLDER = os.path.join(THIS_DIR,"outaudio")
 
 class DfourDownload:
+    """ Manages the download of files from youtube """
 
     def __init__(self, currentDir, dlFolder) -> None:
         self.cd = currentDir
@@ -50,16 +53,28 @@ class DfourDownload:
             # create youtube object for URL
             yt = YouTube(self.url, on_progress_callback=on_progress)
             self.filename = yt.title
+
+            # check if already exists
+            inpath = os.path.join(self.dlFolder,self.filename+".m4a")
+            if os.path.isfile(inpath):
+                print("already exists")
+                self.inputFile = inpath
+                return True
+
+            #doesnt exist so get stream
             audioStream = yt.streams.get_audio_only()
-            audioStream.download(output_path=f"{self.dlFolder}")
-            self.inputFile = self.dlFolder+"\\"+audioStream.default_filename
-            return True
+            if audioStream:
+                audioStream.download(output_path=f"{self.dlFolder}")
+                self.inputFile = self.dlFolder+"\\"+audioStream.default_filename
+                return True
+            else:
+                print("unable to get audio stream")     
         else:
             print("unable to download file. possible invalid URL.")
             return False
 
 
-class DownloadWorker(QThread):
+class ConvertWorker(QThread):
     log_signal = pyqtSignal(str, str)  # Emits (Log Type, Message String)
     finished_signal = pyqtSignal()     # Tells UI when processing ends
 
@@ -70,55 +85,48 @@ class DownloadWorker(QThread):
         self.outfile = outfile
 
     def run(self):
-        # region example194761234098576
-        # 1. Handshake Simulation
-        # self.log_signal.emit("INFO", "Resolving configuration manifests...")
-        # 2. Connection Simulation
-        # self.log_signal.emit(
-        #    "INFO", "Connected safely to remote downstream node endpoints.")
-        # 3. Warning Simulation
-        # self.log_signal.emit(
-        #    "WARN", "Network jitter identified. Optimizing socket windows...")
-        # 4. Active Data Streaming Simulation
-        # self.log_signal.emit(
-        #    "SUCCESS", "Pipe streaming operational. Downloading blocks: 24MB/s")
-        # 5. Final Assembly Pipeline
-        # self.log_signal.emit(
-        #    "SUCCESS", "File asset compile complete. Stream terminating safely.")
-        # self.finished_signal.emit()
-        # endregion
-
-        command = f"ffmpeg -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.startDIR}\outaudio\{self.outfile}.mp3\""
+        command = f"ffmpeg -y -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.outfile}.mp3\""
         print(command)
 
         proc = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,universal_newlines=True)
         limit = 100  # set limit so it doesnt get stuck
         while True or limit > 0:
-            line = proc.stdout.readline().decode('utf-8')
+            assert proc.stdout is not None
+            line = proc.stdout.readline()
             self.log_signal.emit("INFO", line)
             if not line:
                 if limit <= 0:
+                    print("limit of 1000 reached")
                     break
                 else:
                     limit -= 1
             limit -= 1
             poll = proc.poll()
-            if poll is None:
+            if poll == 0 or poll == "0":
+                print(type(poll))
                 break
-            time.sleep(0.1)
+            time.sleep(0.01) # do I even need this now?!?!?
         self.log_signal.emit(
-            "SUCCESS", f"File downloaded ({self.startDIR}\outaudio\{self.outfile}.mp3)")
+            "SUCCESS", f"File downloaded ({self.outfile}.mp3)")
         self.finished_signal.emit()
 
 
 # --- Main User Interface Layer ---
-class DownloadApp(QWidget):
+class DownloadWidget(QWidget):
     def __init__(self):
         super().__init__()
         self.init_ui()
-        self.downloader = DfourDownload(THIS_DIR, THIS_DIR+"\\inaudio")
+        self.createInOutFolder()
+        self.downloader = DfourDownload(THIS_DIR, os.path.join(THIS_DIR,INFOLDER))
+        self.desiredOutFolder = OUTFOLDER
 
+    def createInOutFolder(self):
+        if os.path.isdir(INFOLDER) == False:
+            os.makedirs(INFOLDER)
+        if os.path.isdir(OUTFOLDER) == False:
+            os.makedirs(OUTFOLDER)
+            
     def inputURLChanged(self):
         if self.downloader.setURL(self.url_input.text()):
             print("Valid URL")
@@ -293,8 +301,8 @@ class DownloadApp(QWidget):
         self.console.append(log_html)
 
         # Forces viewport to auto scroll lock to recent bottom messages
-        self.console.verticalScrollBar().setValue(
-            self.console.verticalScrollBar().maximum())
+        sb = self.console.verticalScrollBar()
+        sb.setValue(sb.maximum())
 
     # --- Controller Signals Execution Pipeline ---
     def start_download_pipeline(self):
@@ -309,10 +317,10 @@ class DownloadApp(QWidget):
             return
 
         infile = self.downloader.inputFile
-        outfile = self.downloader.filename
+        outfile = self.desiredOutFolder+"\\"+self.downloader.filename
 
         # Instantiate worker configuration threads
-        self.worker = DownloadWorker(THIS_DIR, infile, outfile)
+        self.worker = ConvertWorker(THIS_DIR, infile, outfile)
         self.worker.log_signal.connect(self.append_formatted_log)
         self.worker.finished_signal.connect(self.reset_ui_state)
         self.worker.start()
@@ -322,10 +330,50 @@ class DownloadApp(QWidget):
         self.download_btn.setEnabled(True)
         self.download_btn.setText("📥  Download Now")
 
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("yttmp3d4")
+        self.dlw = DownloadWidget()
+        self.setCentralWidget(self.dlw)
+
+        #toolbar = QToolBar("toolbar")
+        #toolbar.setIconSize(QSize(16,16))
+        #self.addToolBar(toolbar)
+
+        button_setdlf = QAction("&Dl Folder",self)
+        button_setdlf.setStatusTip("Set Download Folder")
+        button_setdlf.triggered.connect(self.open_dialog)
+        #toolbar.addAction(button_setdlf)
+
+        button_quit = QAction("&Quit",self)
+        button_quit.setStatusTip("Quit Application")
+        button_quit.triggered.connect(self.quit)
+        #toolbar.addAction(button_quit)
+
+        menu = self.menuBar()
+        file_menu = menu.addMenu("&File")
+        file_menu.addAction(button_setdlf)
+        file_menu.addAction(button_quit)
+
+        self.setStatusBar(QStatusBar(self))
+
+    def quit(self):
+        app.exit()
+
+    # for selecting output folder
+    @pyqtSlot()
+    def open_dialog(self):
+        fname = QFileDialog.getExistingDirectory(
+            self,
+            "Select Download Folder",
+            "",
+        )
+        self.dlw.desiredOutFolder = fname
 
 # Application Initialization Pipeline Entry Point
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    window = DownloadApp()
+    window = MainWindow()
     window.show()
     sys.exit(app.exec())
