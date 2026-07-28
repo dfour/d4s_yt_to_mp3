@@ -57,17 +57,17 @@ class DfourDownload:
 
     def parseFilename(self, inString: str) -> str:
         print(f"fixing filenames")
-        outstring = re.sub('[^a-zA-Z0-9 \n\.]', '', inString)
+        outstring = re.sub('[^a-zA-Z0-9.-_ \n]', '', inString)
         return outstring
 
     def downloadFile(self):
         if self.isReady:
             # create youtube object for URL
             yt = YouTube(self.url, on_progress_callback=on_progress)
-            self.filename = self.parseFilename(yt.title)
+            self.filename = self.parseFilename(yt.title)+".m4a"
 
             # check if already exists
-            inpath = os.path.join(self.dlFolder, self.filename+".m4a")
+            inpath = os.path.join(self.dlFolder, self.filename)
             if os.path.isfile(inpath):
                 print("already exists")
                 self.inputFile = inpath
@@ -144,6 +144,7 @@ class DownloadWidget(QWidget):
         # prefs
         self.desiredOutFolder = OUTFOLDER
         self.del_m4a_after_use = False
+        self.convert_to_mp3 = True
 
     def createInOutFolder(self):
         if os.path.isdir(INFOLDER) == False:
@@ -344,14 +345,19 @@ class DownloadWidget(QWidget):
             return
 
         infile = self.downloader.inputFile
-        outfile = self.desiredOutFolder+"\\"+self.downloader.filename
+        outfile = os.path.join(self.desiredOutFolder,self.downloader.filename)
 
-        # Instantiate worker configuration threads
-        self.worker = ConvertWorker(THIS_DIR, infile, outfile)
-        self.worker.log_signal.connect(self.append_formatted_log)
-        self.worker.error_signal.connect(self.error_to_log)
-        self.worker.finished_signal.connect(self.reset_ui_state)
-        self.worker.start()
+        if self.convert_to_mp3:
+            self.worker = ConvertWorker(THIS_DIR, infile, outfile)
+            self.worker.log_signal.connect(self.append_formatted_log)
+            self.worker.error_signal.connect(self.error_to_log)
+            self.worker.finished_signal.connect(self.reset_ui_state)
+            self.worker.start()
+        else:
+
+            os.rename(infile, outfile)
+            self.append_formatted_log("SUCCESS", f"File downloaded ({outfile})")
+
 
     def reset_ui_state(self):
         # Unlock click states targets once complete
@@ -367,6 +373,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("yttmp3d4")
         self.dlw = DownloadWidget()
         self.setCentralWidget(self.dlw)
+
 
         # toolbar = QToolBar("toolbar")
         # toolbar.setIconSize(QSize(16,16))
@@ -384,12 +391,44 @@ class MainWindow(QMainWindow):
 
         menu = self.menuBar()
         file_menu = menu.addMenu("&File")
-        file_menu.addAction(button_setdlf)
         file_menu.addAction(button_quit)
+        file_menu.addAction("test")
+
+        self.button_m4a = QAction(".M&4a",self)
+        self.button_m4a.setStatusTip("Save audio as .m4a")
+        self.button_m4a.setCheckable(True)
+        self.button_m4a.setChecked(False)
+        self.button_m4a.triggered.connect(self.togglem4a)
+
+        self.button_mp3 = QAction(".mp&3",self)
+        self.button_mp3.setStatusTip("Save audio as .m4a")
+        self.button_mp3.setCheckable(True)
+        self.button_mp3.setChecked(True)
+        self.button_mp3.triggered.connect(self.togglemp3)
+
+
+        options_menu = menu.addMenu("&Options")
+        options_menu.addAction(button_setdlf)
+        options_menu.addSection("Download Type")
+        options_menu.addSeparator()
+        options_menu.addAction(self.button_m4a)
+        options_menu.addAction(self.button_mp3)
 
         self.setStatusBar(QStatusBar(self))
 
         self.readPrefsFile()
+
+    def togglemp3(self):
+        self.button_m4a.setChecked(False)
+        self.button_mp3.setChecked(True)
+        self.dlw.convert_to_mp3 = True
+        self.updatePrefsFile("mime","mp3")
+
+    def togglem4a(self):
+        self.button_m4a.setChecked(True)
+        self.button_mp3.setChecked(False)
+        self.dlw.convert_to_mp3 = False
+        self.updatePrefsFile("mime","m4a")
 
     def quit(self):
         app.exit()
@@ -420,6 +459,15 @@ class MainWindow(QMainWindow):
                     "INFO", "Preference loaded (output folder)")
                 self.dlw.append_formatted_log(
                     "INFO", "-> "+self.dlw.desiredOutFolder)
+            if "mime" in data:
+                if data['mime'] == "mp3":
+                    self.dlw.convert_to_mp3 = True
+                    self.togglemp3()
+                    self.dlw.append_formatted_log("INFO", "Preference loaded (output type[mp3])")
+                if data['mime'] == "m4a":
+                    self.dlw.convert_to_mp3 = False
+                    self.togglem4a()
+                    self.dlw.append_formatted_log("INFO", "Preference loaded (output type[m4a])")
 
     # for selecting output folder
     @pyqtSlot()
