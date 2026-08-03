@@ -1,11 +1,6 @@
 # this app is my version of a youtube to mp3 converter
 # since all web versions either dont work or require multiple clicks past adverts
-
-# TODO - check for ffmpeg or find a way to include it
-# TODO - include ffmpeg and required codecs(if possible regarding permissions)
-# TODO - Check for ffmpeg error out (e.g. no out folder so permission denied)
-# TODO - add option for output type from(mp3,m4a)
-# TODO - ignore bins and import/build on first open
+#TODO : check for ffmpeg and deny conversion until its installed
 
 # BUG: file downloaded but wasnt ready for ffmpeg conversion (add some check)
 # BUG: ffmpeg doesnt post error code for missing file
@@ -13,10 +8,10 @@
 # test url = https://www.youtube.com/watch?v=FrdJpBC2Vz0&list=RDHR1kDZ9h3gE&index=3
 # tes url with invaliud char  https://www.youtube.com/watch?v=fRXeO5JpFxM&list=RDMEtdyn2QEzA&index=8
 
-from PyQt6.QtGui import QAction, QFont, QCursor
-from PyQt6.QtCore import QObject, QSize, Qt, QThread, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QAction, QCursor
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
-    QApplication, QFileDialog, QMainWindow, QStatusBar, QToolBar, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QFileDialog, QMainWindow, QStatusBar, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QLabel, QTextEdit, QFrame
 )
 import time
@@ -28,12 +23,12 @@ import os
 import validators
 import subprocess
 import re
+import ffmpeg_downloader as ffdl
 
 THIS_DIR = os.path.dirname(os.path.realpath(__file__))
 INFOLDER = os.path.join(THIS_DIR, "inaudio")
 OUTFOLDER = os.path.join(THIS_DIR, "outaudio")
 PREFS_FILE = "yttmp3.prefs"
-FFMPEG_EXE = os.path.join(THIS_DIR, "bins\\ffmpeg\\bin\\ffmpeg.exe")
 
 class DfourDownload:
     """ Manages the download of files from youtube """
@@ -86,12 +81,42 @@ class DfourDownload:
             print("unable to download file. possible invalid URL.")
             return False
 
+class FFMPEGInstaller(QThread):
+    """Thread for downloading and installing FFMPEG"""
+    log_signal = pyqtSignal(str, str)  # Emits (Log Type, Message String)
+    finished_signal = pyqtSignal()     # Tells UI when processing ends
+    error_signal = pyqtSignal(str) # signals a failure of some kind with error code
+
+    def __init__(self, upgrade=True):
+        super(QThread, self).__init__()
+        self.upgrade = upgrade
+
+    def run(self):
+        command = "python -m ffmpeg_downloader install --add-path"
+        if self.upgrade:
+            command = "python -m ffmpeg_downloader install --upgrade"
+        proc = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.log_signal.emit("INFO", "Downloading Required conversion files (FFMPEG)")
+        while proc.poll() is None:
+            line = proc.stdout.readline()
+            if len(line) > 1:
+                self.log_signal.emit("INFO", line)
+        poll = proc.poll()
+        if poll == 0:
+            self.log_signal.emit("SUCCESS", "FFMPEG installed")
+            self.finished_signal.emit()
+        elif poll > 0:
+            self.log_signal.emit("ERROR", f"Unable to Install FFMPEG errorcode {poll}")
+            self.finished_signal.emit()
+            
+
+        print('Not sleeping any longer.  Exited with returncode %d' % proc.returncode)
 
 class ConvertWorker(QThread):
     log_signal = pyqtSignal(str, str)  # Emits (Log Type, Message String)
     finished_signal = pyqtSignal()     # Tells UI when processing ends
-    # signals a failure of some kind with error code
-    error_signal = pyqtSignal(str)
+    error_signal = pyqtSignal(str) # signals a failure of some kind with error code
 
     def __init__(self, startDIR: str, infile: str, outfile: str) -> None:
         super(QThread, self).__init__()
@@ -101,7 +126,7 @@ class ConvertWorker(QThread):
 
     def run(self):
         # add -y flag to stop ffmpeg hangining waiting for answers
-        command = f"{FFMPEG_EXE} -hide_banner -loglevel warning -y -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.outfile}.mp3\""
+        command = f"ffmpeg -hide_banner -loglevel warning -y -i \"{self.infile}\" -c:a libmp3lame -q:a 8 \"{self.outfile}.mp3\""
         print(command)
         proc = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
@@ -145,6 +170,23 @@ class DownloadWidget(QWidget):
         self.desiredOutFolder = OUTFOLDER
         self.del_m4a_after_use = False
         self.convert_to_mp3 = True
+
+        if self.checkForFFmpeg() == False:
+            self.downloadFFMPEG()
+
+    def checkForFFmpeg(self):
+        self.append_formatted_log("INFO", "Checking for FFMPEG")
+        if ffdl.installed() == False:
+            return False
+        return True
+
+    def downloadFFMPEG(self):
+        self.append_formatted_log("INFO", "Initial setup: Downloading FFMPEG")
+        self.ffmpegworker = FFMPEGInstaller(upgrade=False)
+        self.ffmpegworker.log_signal.connect(self.append_formatted_log)
+        self.ffmpegworker.error_signal.connect(self.error_to_log)
+        self.ffmpegworker.finished_signal.connect(self.reset_ui_state)
+        self.ffmpegworker.start()
 
     def createInOutFolder(self):
         if os.path.isdir(INFOLDER) == False:
@@ -332,11 +374,18 @@ class DownloadWidget(QWidget):
     def error_to_log(self, errorString):
         self.append_formatted_log("ERROR", errorString)
 
+    def lockDownload(self,lockState:bool,lockText:str="Processing...",ulockText:str="📥  Download Now"):
+        if lockState:
+            self.download_btn.setEnabled(False)
+            self.download_btn.setText(lockText)
+        else:
+            self.download_btn.setEnabled(True)
+            self.download_btn.setText(ulockText)
+
         # --- Controller Signals Execution Pipeline ---
     def start_download_pipeline(self):
         # Button text update processing action block state
-        self.download_btn.setEnabled(False)
-        self.download_btn.setText("Processing Stream...")
+        self.lockDownload(True)
 
         if self.downloader.downloadFile():
             print("downloaded")
@@ -354,15 +403,12 @@ class DownloadWidget(QWidget):
             self.worker.finished_signal.connect(self.reset_ui_state)
             self.worker.start()
         else:
-
             os.rename(infile, outfile)
             self.append_formatted_log("SUCCESS", f"File downloaded ({outfile})")
 
 
     def reset_ui_state(self):
-        # Unlock click states targets once complete
-        self.download_btn.setEnabled(True)
-        self.download_btn.setText("📥  Download Now")
+        self.lockDownload(False)
         self.url_input.setText("")
 
 
@@ -374,25 +420,23 @@ class MainWindow(QMainWindow):
         self.dlw = DownloadWidget()
         self.setCentralWidget(self.dlw)
 
-
-        # toolbar = QToolBar("toolbar")
-        # toolbar.setIconSize(QSize(16,16))
-        # self.addToolBar(toolbar)
-
         button_setdlf = QAction("&Dl Folder", self)
         button_setdlf.setStatusTip("Set Download Folder")
         button_setdlf.triggered.connect(self.open_dialog)
-        # toolbar.addAction(button_setdlf)
 
         button_quit = QAction("&Quit", self)
         button_quit.setStatusTip("Quit Application")
         button_quit.triggered.connect(self.quit)
-        # toolbar.addAction(button_quit)
+
+        button_ffmpegu = QAction("&Upgrade FFMPEG",self)
+        button_ffmpegu.setStatusTip("Upgrade your FFMPEG version")
+        button_ffmpegu.triggered.connect(self.dlw.downloadFFMPEG)
+
 
         menu = self.menuBar()
         file_menu = menu.addMenu("&File")
+        file_menu.addAction(button_ffmpegu)
         file_menu.addAction(button_quit)
-        file_menu.addAction("test")
 
         self.button_m4a = QAction(".M&4a",self)
         self.button_m4a.setStatusTip("Save audio as .m4a")
@@ -406,7 +450,6 @@ class MainWindow(QMainWindow):
         self.button_mp3.setChecked(True)
         self.button_mp3.triggered.connect(self.togglemp3)
 
-
         options_menu = menu.addMenu("&Options")
         options_menu.addAction(button_setdlf)
         options_menu.addSection("Download Type")
@@ -415,7 +458,6 @@ class MainWindow(QMainWindow):
         options_menu.addAction(self.button_mp3)
 
         self.setStatusBar(QStatusBar(self))
-
         self.readPrefsFile()
 
     def togglemp3(self):
