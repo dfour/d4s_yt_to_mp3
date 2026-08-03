@@ -38,8 +38,8 @@ class DfourDownload:
         self.dlFolder = dlFolder
         self.url = ""
         self.isReady = False
-        self.filename = ""
-        self.inputFile = ""
+        self.filename = "" # name no suffix
+        self.inputFile = "" # name with suffix
 
     def setURL(self, strURL: str):
         if validators.url(strURL):
@@ -52,14 +52,15 @@ class DfourDownload:
 
     def parseFilename(self, inString: str) -> str:
         print(f"fixing filenames")
-        outstring = re.sub('[^a-zA-Z0-9.-_ \n]', '', inString)
+        outstring = re.sub(r'[^a-zA-Z0-9.\-_ \n]', '', inString)
+        print(f"outstring[{outstring}]")
         return outstring
 
     def downloadFile(self):
         if self.isReady:
             # create youtube object for URL
             yt = YouTube(self.url, on_progress_callback=on_progress)
-            self.filename = self.parseFilename(yt.title)+".m4a"
+            self.filename = self.parseFilename(yt.title)
 
             # check if already exists
             inpath = os.path.join(self.dlFolder, self.filename)
@@ -72,8 +73,8 @@ class DfourDownload:
             audioStream = yt.streams.get_audio_only()
             if audioStream:
                 audioStream.download(
-                    output_path=f"{self.dlFolder}", filename=self.filename, skip_existing=True)
-                self.inputFile = self.dlFolder+"\\"+self.filename
+                    output_path=f"{self.dlFolder}", filename=self.filename+".m4a", skip_existing=True)
+                self.inputFile = self.dlFolder+"\\"+self.filename+".m4a"
                 return True
             else:
                 print("unable to get audio stream")
